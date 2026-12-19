@@ -19,6 +19,16 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Validate private structures SSH secret
+        shell: bash
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH }}
+        run: |
+          if [[ -z "$SSH_PRIVATE_KEY" ]]; then
+            echo "::error title=Missing SSH secret::Add repository Actions secret SSH containing a private key with read access to RusJJ/GTASAAndroid_Structs."
+            exit 1
+          fi
+
       - name: Setup SSH access for private GTA:SA structures
         uses: webfactory/ssh-agent@v0.10.0
         with:
