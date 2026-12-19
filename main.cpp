@@ -19,7 +19,7 @@
 #define GPS_LINE_B              0
 #define GPS_LINE_A              255
 
-MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.1, DK22Pac & JuniorDjjr & juicermv & RusJJ)
+MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.2, DK22Pac & JuniorDjjr & juicermv & RusJJ)
 NEEDGAME(com.rockstargames.gtasa)
 
 CVector2D g_vecUnderRadar(0.0, -1.05); // 0
@@ -531,24 +531,42 @@ DECL_HOOKv(PostRadarDraw, bool b)
     if(gMobileMenu->m_TargetBlipHandle.m_nHandleIndex)
     {
         bool isGamePaused = IsGamePaused();
-        if(TargetBlip.m_nHandleIndex != gMobileMenu->m_TargetBlipHandle.m_nHandleIndex && !isGamePaused && IsRadarVisible())
+        if(TargetBlip.m_nHandleIndex != gMobileMenu->m_TargetBlipHandle.m_nHandleIndex)
         {
             TargetBlip = gMobileMenu->m_TargetBlipHandle;
         }
 
-        // A tapped map blip is already represented by the game's target handle.
-        // Route directly to that trace; do not create a second waypoint marker.
+        // Use the game's selected blip handle directly. The generation counter
+        // prevents a recycled radar slot from silently becoming a different target.
+        const unsigned int selectedHandle =
+            static_cast<unsigned int>(gMobileMenu->m_TargetBlipHandle.m_nHandleIndex);
         const unsigned int selectedBlipId = gMobileMenu->m_TargetBlipHandle.m_nId;
         if(selectedBlipId < 250)
         {
-            CVector& bpos = pRadarTrace[selectedBlipId].m_vecWorldPosition;
-            if(bpos.z == 0)
+            tRadarTrace& selectedTrace = pRadarTrace[selectedBlipId];
+            const unsigned short expectedCounter =
+                static_cast<unsigned short>((selectedHandle >> 16) & 0xFFFF);
+            const bool validSelectedBlip =
+                selectedHandle != 0 &&
+                selectedTrace.m_nCounter == expectedCounter &&
+                selectedTrace.m_nBlipDisplayFlag > 0;
+
+            if(validSelectedBlip)
             {
-                RequestCollision(&bpos, -1);
-                LoadAllRequestedModels(false);
-                bpos.z = FindGroundZForCoord(bpos.x, bpos.y) + 5.0f;
+                CVector& bpos = selectedTrace.m_vecWorldPosition;
+                if(bpos.z == 0)
+                {
+                    RequestCollision(&bpos, -1);
+                    LoadAllRequestedModels(false);
+                    bpos.z = FindGroundZForCoord(bpos.x, bpos.y) + 5.0f;
+                }
+                DoPathDraw(bpos, gpsLineColor, true, &gpsDistance);
             }
-            DoPathDraw(bpos, gpsLineColor, true, &gpsDistance);
+            else
+            {
+                gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
+                TargetBlip.m_nHandleIndex = 0;
+            }
         }
         else
         {
