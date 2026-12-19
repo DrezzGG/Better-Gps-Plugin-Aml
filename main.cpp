@@ -19,7 +19,7 @@
 #define GPS_LINE_B              0
 #define GPS_LINE_A              255
 
-MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.0, DK22Pac & JuniorDjjr & juicermv & RusJJ)
+MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.1, DK22Pac & JuniorDjjr & juicermv & RusJJ)
 NEEDGAME(com.rockstargames.gtasa)
 
 CVector2D g_vecUnderRadar(0.0, -1.05); // 0
@@ -382,7 +382,7 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
         if(isTargetBlip && bScissors &&
            gpsDistance < pCfgClosestMaxGPSDistance->GetFloat())
         {
-            ClearRadarBlip(TargetBlip.m_nHandleIndex);
+            // Stop navigation while keeping the selected map blip intact.
             gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
             TargetBlip.m_nHandleIndex = 0;
             return;
@@ -511,11 +511,11 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
                 const int vertex = i * 2;
 
                 Setup2DVertex(lineVerts[vertex],
-                              nodePoints[i].x + offsetX,
-                              nodePoints[i].y + offsetY, color);
-                Setup2DVertex(lineVerts[vertex + 1],
                               nodePoints[i].x - offsetX,
                               nodePoints[i].y - offsetY, color);
+                Setup2DVertex(lineVerts[vertex + 1],
+                              nodePoints[i].x + offsetX,
+                              nodePoints[i].y + offsetY, color);
             }
 
             RwIm2DRenderPrimitive(rwPRIMTYPETRISTRIP, lineVerts, pointCount * 2);
