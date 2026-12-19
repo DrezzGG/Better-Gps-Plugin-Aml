@@ -36,7 +36,13 @@ jobs:
       - name: Get GTA:SA structures
         run: |
           git clone --depth 1 ssh://git@github.com/RusJJ/GTASAAndroid_Structs.git ./structs
-          cp -a ./structs/. ./
+          shopt -s dotglob nullglob
+          for item in ./structs/*; do
+            if [[ "$(basename "$item")" == ".git" ]]; then
+              continue
+            fi
+            cp -a "$item" ./
+          done
           rm -rf ./structs
 
       - name: Install Android NDK r25c
