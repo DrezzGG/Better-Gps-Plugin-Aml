@@ -1068,3 +1068,4 @@ ON_MOD_LOAD()
     aml->Write32(pGTASA + 0x3DC238, 0x90002DA9); aml->Write32(pGTASA + 0x3DC240, 0xF9425929);
   #endif
 }
+// Temporary CI validation marker for Better GPS v1.5.3.
