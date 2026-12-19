@@ -557,8 +557,7 @@ static bool FindMapPOIAt(CVector2D touch, unsigned int& outHandle)
         tRadarTrace& trace = pRadarTrace[i];
         if(trace.m_nBlipDisplayFlag <= 0 ||
            trace.m_nBlipSprite == RADAR_SPRITE_NONE ||
-           trace.m_nBlipSprite == RADAR_SPRITE_AMMUGUN ||
-           trace.m_nCounter == 0)
+           trace.m_nBlipSprite == RADAR_SPRITE_AMMUGUN)
             continue;
 
         CVector2D mapPos(trace.m_vecWorldPosition.x, trace.m_vecWorldPosition.y);
