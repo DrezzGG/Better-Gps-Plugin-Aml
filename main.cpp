@@ -19,7 +19,7 @@
 #define GPS_LINE_B              0
 #define GPS_LINE_A              255
 
-MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.2, DK22Pac & JuniorDjjr & juicermv & RusJJ)
+MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.3, DK22Pac & JuniorDjjr & juicermv & RusJJ)
 NEEDGAME(com.rockstargames.gtasa)
 
 CVector2D g_vecUnderRadar(0.0, -1.05); // 0
@@ -65,6 +65,9 @@ tRadarTrace* pRadarTrace;
 MobileMenu* gMobileMenu;
 CPathFind* ThePaths;
 ScriptHandle TargetBlip {0};
+unsigned int g_SelectedPOIHandle = 0;
+static CVector2D g_MapTouchStart[4];
+static bool g_MapTouchTracking[4] = {false, false, false, false};
 float* NearScreenZ;
 float* RecipNearClip;
 bool *m_UserPause, *m_CodePause;
@@ -333,7 +336,7 @@ DECL_HOOK(void, PreRenderEnd)
             AsciiToGxtChar(text, textGxt);
 
             static CRGBA drawingColor;
-            drawingColor = (!TargetBlip.m_nHandleIndex && pRedMarkerBlip) ? GetTraceTextColor(pRedMarkerBlip->m_nColour, pRedMarkerBlip->m_bFriendly) : rgbaWhite;
+            drawingColor = (!TargetBlip.m_nHandleIndex && !g_SelectedPOIHandle && pRedMarkerBlip) ? GetTraceTextColor(pRedMarkerBlip->m_nColour, pRedMarkerBlip->m_bFriendly) : rgbaWhite;
             if(!IsGamePaused()) drawingColor.a = GetRadarVisibility();
 
             FontSetOrientation(g_nTextAlignment);
@@ -359,7 +362,7 @@ DECL_HOOKv(InitRenderWare)
 
 short nodesCount = 0;
 float trashVar;
-void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* dist = NULL)
+void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* dist = NULL, bool isPOITarget = false)
 {
     CPlayerPed* player = FindPlayerPed(-1);
     if(!IsInSupportedVehicle(player)) return;
@@ -382,9 +385,16 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
         if(isTargetBlip && bScissors &&
            gpsDistance < pCfgClosestMaxGPSDistance->GetFloat())
         {
-            // Stop navigation while keeping the selected map blip intact.
-            gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
-            TargetBlip.m_nHandleIndex = 0;
+            // Stop navigation without deleting the selected POI icon.
+            if(isPOITarget)
+            {
+                g_SelectedPOIHandle = 0;
+            }
+            else
+            {
+                gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
+                TargetBlip.m_nHandleIndex = 0;
+            }
             return;
         }
 
@@ -522,13 +532,216 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
             if (bScissors) SetScissorRect(emptyRect); // Scissors
         }
     }
+
+}
+
+// Match a tap to a real POI trace using the same projection used to draw
+// the full-screen map route.
+static bool FindMapPOIAt(CVector2D touch, unsigned int& outHandle)
+{
+    if(!pRadarTrace || !TransformRealWorldPointToRadarSpace ||
+       !TransformRadarPointToScreenSpace || !LimitRadarPoint)
+        return false;
+
+    const float mapScale = flMenuMapScaling > 0.0f ?
+                           flMenuMapScaling :
+                           ((float)RsGlobal->maximumHeight / 448.0f);
+    const float hitRadius = 18.0f * mapScale;
+    const float hitRadiusSq = hitRadius * hitRadius;
+    float bestDistanceSq = hitRadiusSq;
+    int bestIndex = -1;
+
+    for(int i = 0; i < 250; ++i)
+    {
+        tRadarTrace& trace = pRadarTrace[i];
+        if(trace.m_nBlipDisplayFlag <= 0 ||
+           trace.m_nBlipSprite == RADAR_SPRITE_NONE ||
+           trace.m_nBlipSprite == RADAR_SPRITE_AMMUGUN ||
+           trace.m_nCounter == 0)
+            continue;
+
+        CVector2D mapPos(trace.m_vecWorldPosition.x, trace.m_vecWorldPosition.y);
+        TransformRealWorldPointToRadarSpace(mapPos, mapPos);
+        LimitRadarPoint(mapPos);
+        TransformRadarPointToScreenSpace(mapPos, mapPos);
+        mapPos *= mapScale;
+
+        const float dx = touch.x - mapPos.x;
+        const float dy = touch.y - mapPos.y;
+        const float distanceSq = dx * dx + dy * dy;
+        if(distanceSq < bestDistanceSq)
+        {
+            bestDistanceSq = distanceSq;
+            bestIndex = i;
+        }
+    }
+
+    if(bestIndex < 0)
+        return false;
+
+    const tRadarTrace& selected = pRadarTrace[bestIndex];
+    outHandle = (static_cast<unsigned int>(selected.m_nCounter) << 16) |
+                static_cast<unsigned int>(bestIndex);
+    return outHandle != 0;
+}
+
+DECL_HOOKv(MobileMenuUpdate, MobileMenu* self)
+{
+    MobileMenuUpdate(self);
+
+    if(!self || !IsGamePaused())
+    {
+        for(int i = 0; i < 4; ++i)
+            g_MapTouchTracking[i] = false;
+        return;
+    }
+
+    // MobileMenu offsets are confirmed for SA Android 2.00 ARM32 / 2.10 ARM64.
+    const uintptr_t menuBase = reinterpret_cast<uintptr_t>(self);
+    const bool mapOpen = *reinterpret_cast<const bool*>(menuBase + BYBIT(0x6D, 0x8D));
+    if(!mapOpen)
+    {
+        for(int i = 0; i < 4; ++i)
+            g_MapTouchTracking[i] = false;
+        return;
+    }
+
+    CVector2D* pointerPositions =
+        reinterpret_cast<CVector2D*>(menuBase + BYBIT(0x70, 0x90));
+    const int* pointerStates =
+        reinterpret_cast<const int*>(menuBase + BYBIT(0x90, 0xB0));
+
+    const float mapScale = flMenuMapScaling > 0.0f ?
+                           flMenuMapScaling :
+                           ((float)RsGlobal->maximumHeight / 448.0f);
+    const float tapSlop = 9.0f * mapScale;
+    const float tapSlopSq = tapSlop * tapSlop;
+
+    for(int pointer = 0; pointer < 4; ++pointer)
+    {
+        const int state = pointerStates[pointer];
+
+        // Pressed=2, Down=3, Up=1, Released=0.
+        // Wait for release and reject drags so map panning is not mistaken for a tap.
+        if(state == 2)
+        {
+            g_MapTouchStart[pointer] = pointerPositions[pointer];
+            g_MapTouchTracking[pointer] = true;
+            continue;
+        }
+        if(state == 3)
+        {
+            if(!g_MapTouchTracking[pointer])
+            {
+                g_MapTouchStart[pointer] = pointerPositions[pointer];
+                g_MapTouchTracking[pointer] = true;
+            }
+            continue;
+        }
+        if(state == 1 && g_MapTouchTracking[pointer])
+        {
+            const float dx = pointerPositions[pointer].x - g_MapTouchStart[pointer].x;
+            const float dy = pointerPositions[pointer].y - g_MapTouchStart[pointer].y;
+            const bool isTap = (dx * dx + dy * dy) <= tapSlopSq;
+            g_MapTouchTracking[pointer] = false;
+
+            if(!isTap)
+                continue;
+
+            unsigned int poiHandle = 0;
+            if(!FindMapPOIAt(pointerPositions[pointer], poiHandle))
+            {
+                g_SelectedPOIHandle = 0;
+                break;
+            }
+
+            g_SelectedPOIHandle = poiHandle;
+
+            // Clear only a newly-created coordinate waypoint; preserve the POI trace.
+            const unsigned int oldHandle =
+                static_cast<unsigned int>(self->m_TargetBlipHandle.m_nHandleIndex);
+            const unsigned int oldIndex = oldHandle & 0xFFFF;
+            const unsigned int poiIndex = poiHandle & 0xFFFF;
+            if(oldHandle != 0 && oldIndex < 250 && oldIndex != poiIndex)
+            {
+                tRadarTrace& oldTrace = pRadarTrace[oldIndex];
+                if(oldTrace.m_nBlipSprite == RADAR_SPRITE_NONE &&
+                   oldTrace.m_nColour == BLIP_COLOUR_DESTINATION)
+                {
+                    ClearRadarBlip(oldHandle);
+                }
+            }
+
+            self->m_TargetBlipHandle.m_nHandleIndex = 0;
+            TargetBlip.m_nHandleIndex = 0;
+            gpsDistance = 0.0f;
+            break;
+        }
+        else if(state <= 0)
+        {
+            g_MapTouchTracking[pointer] = false;
+        }
+    }
 }
 
 DECL_HOOKv(PostRadarDraw, bool b)
 {
     PostRadarDraw(b);
 
-    if(gMobileMenu->m_TargetBlipHandle.m_nHandleIndex)
+    if(g_SelectedPOIHandle)
+    {
+        const unsigned int pendingHandle =
+            static_cast<unsigned int>(gMobileMenu->m_TargetBlipHandle.m_nHandleIndex);
+        const unsigned int pendingIndex = pendingHandle & 0xFFFF;
+        const unsigned int poiIndex = g_SelectedPOIHandle & 0xFFFF;
+
+        if(pendingHandle != 0)
+        {
+            if(pendingIndex < 250 && pendingIndex != poiIndex)
+            {
+                tRadarTrace& pendingTrace = pRadarTrace[pendingIndex];
+                if(pendingTrace.m_nBlipSprite == RADAR_SPRITE_NONE &&
+                   pendingTrace.m_nColour == BLIP_COLOUR_DESTINATION)
+                    ClearRadarBlip(pendingHandle);
+            }
+            gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
+        }
+
+        if(poiIndex < 250)
+        {
+            tRadarTrace& selectedTrace = pRadarTrace[poiIndex];
+            const unsigned short expectedCounter =
+                static_cast<unsigned short>((g_SelectedPOIHandle >> 16) & 0xFFFF);
+            const bool validSelectedPOI =
+                selectedTrace.m_nCounter == expectedCounter &&
+                selectedTrace.m_nBlipDisplayFlag > 0 &&
+                selectedTrace.m_nBlipSprite != RADAR_SPRITE_NONE &&
+                selectedTrace.m_nBlipSprite != RADAR_SPRITE_AMMUGUN;
+
+            if(validSelectedPOI)
+            {
+                CVector& bpos = selectedTrace.m_vecWorldPosition;
+                if(bpos.z == 0)
+                {
+                    RequestCollision(&bpos, -1);
+                    LoadAllRequestedModels(false);
+                    bpos.z = FindGroundZForCoord(bpos.x, bpos.y) + 5.0f;
+                }
+                DoPathDraw(bpos, gpsLineColor, true, &gpsDistance, true);
+            }
+            else
+            {
+                g_SelectedPOIHandle = 0;
+                TargetBlip.m_nHandleIndex = 0;
+            }
+        }
+        else
+        {
+            g_SelectedPOIHandle = 0;
+            TargetBlip.m_nHandleIndex = 0;
+        }
+    }
+    else if(gMobileMenu->m_TargetBlipHandle.m_nHandleIndex)
     {
         bool isGamePaused = IsGamePaused();
         if(TargetBlip.m_nHandleIndex != gMobileMenu->m_TargetBlipHandle.m_nHandleIndex)
@@ -625,7 +838,7 @@ DECL_HOOKv(PostRadarDraw, bool b)
             {
                 case BLIP_CAR:
                     if((handle = GetPoolVeh(pRedMarkerBlip->m_nEntityHandle)) != NULL)
-                        DoPathDraw(handle->GetPosition(), GetTraceColor(pRedMarkerBlip->m_nColour, pRedMarkerBlip->m_bFriendly), false, !TargetBlip.m_nHandleIndex ? &gpsDistance : NULL);
+                        DoPathDraw(handle->GetPosition(), GetTraceColor(pRedMarkerBlip->m_nColour, pRedMarkerBlip->m_bFriendly), false, (!TargetBlip.m_nHandleIndex && !g_SelectedPOIHandle) ? &gpsDistance : NULL);
                     break;
                         
                 case BLIP_CHAR:
@@ -779,6 +992,7 @@ ON_MOD_LOAD()
     HOOKPLT(PreRenderEnd,                       pGTASA + BYBIT(0x6737EC, 0x845EC8));
     HOOKPLT(InitRenderWare,                     pGTASA + BYBIT(0x66F2D0, 0x8432F0));
     HOOK(PostRadarDraw,                         aml->GetSym(hGTASA, "_ZN6CRadar20DrawRadarGangOverlayEb"));
+    HOOK(MobileMenuUpdate,                       aml->GetSym(hGTASA, "_ZN10MobileMenu6UpdateEv"));
     HOOKBLX(LoadSceneForPathNodes,              pGTASA + BYBIT(0x2D4AFE + 0x1, 0x3970DC));
     HOOK(UpdateStreaming,                       aml->GetSym(hGTASA, "_ZN9CPathFind15UpdateStreamingEb"));
 
