@@ -19,7 +19,7 @@
 #define GPS_LINE_B              0
 #define GPS_LINE_A              255
 
-MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.4.2, DK22Pac & JuniorDjjr & juicermv & RusJJ)
+MYMODCFG(net.dk22pac.rusjj.gps, GTA:SA GPS, 1.5.0, DK22Pac & JuniorDjjr & juicermv & RusJJ)
 NEEDGAME(com.rockstargames.gtasa)
 
 CVector2D g_vecUnderRadar(0.0, -1.05); // 0
@@ -36,7 +36,7 @@ uintptr_t pGTASA;
 void* hGTASA;
 CNodeAddress resultNodes[MAX_NODE_POINTS];
 CVector2D nodePoints[MAX_NODE_POINTS];
-RwOpenGLVertex lineVerts[MAX_NODE_POINTS * 4] {0};
+RwOpenGLVertex lineVerts[MAX_NODE_POINTS * 2] {0};
 float gpsDistance;
 CVector2D gpsDistanceTextPos;
 CRect emptyRect, radarRect;
@@ -419,7 +419,7 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
             {
                 NearScreenZ_Cache = *NearScreenZ;
                 float nearScreen = NearScreenZ_Cache + 0.0001f;
-                for(int i = 0; i < MAX_NODE_POINTS; ++i)
+                for(int i = 0; i < MAX_NODE_POINTS * 2; ++i)
                 {
                     PreSetup2DVertexNearClip(lineVerts[i], nearScreen);
                 }
@@ -428,7 +428,7 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
             {
                 RecipNearClip_Cache = *RecipNearClip;
                 float recipClip = RecipNearClip_Cache;
-                for(int i = 0; i < MAX_NODE_POINTS; ++i)
+                for(int i = 0; i < MAX_NODE_POINTS * 2; ++i)
                 {
                     PreSetup2DVertexRecipClip(lineVerts[i], recipClip);
                 }
@@ -437,50 +437,88 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
             if (bScissors) SetScissorRect(radarRect); // Scissors
             RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
 
-            unsigned int vertIndex = 0;
-            --nodesCount;
-
-            CVector2D point[4], shift[2], dir;
-            float angle;
-            if (isGamePaused)
+            // Build one continuous GPS strip. Shared vertices at every path node
+            // remove the gaps and sharp disconnected joins between old segment quads.
+            const int pointCount = nodesCount;
+            float mapScale = 1.0f;
+            if(isGamePaused)
             {
                 float mp = gMobileMenu->m_fMapZoom - 140.0f;
                 mp = clampint(140.0f, 960.0f, mp) / 960.0f + 0.4f;
-                mp *= lineWidth;
-
-                for (int i = 0; i < nodesCount; i++)
-                {
-                    dir = CVector2D::Diff(nodePoints[i + 1], nodePoints[i]);
-                    angle = atan2(dir.y, dir.x);
-
-                    sincosf(angle - 1.5707963f, &shift[0].y, &shift[0].x); shift[0] *= mp;
-                    sincosf(angle + 1.5707963f, &shift[1].y, &shift[1].x); shift[1] *= mp;
-
-                    Setup2DVertex(lineVerts[vertIndex], nodePoints[i].x + shift[0].x, nodePoints[i].y + shift[0].y, color);
-                    Setup2DVertex(lineVerts[++vertIndex], nodePoints[i + 1].x + shift[0].x, nodePoints[i + 1].y + shift[0].y, color);
-                    Setup2DVertex(lineVerts[++vertIndex], nodePoints[i].x + shift[1].x, nodePoints[i].y + shift[1].y, color);
-                    Setup2DVertex(lineVerts[++vertIndex], nodePoints[i + 1].x + shift[1].x, nodePoints[i + 1].y + shift[1].y, color);
-                    ++vertIndex;
-                }
+                mapScale = mp;
             }
-            else
+
+            const float halfWidth = lineWidth * mapScale;
+            for(int i = 0; i < pointCount; ++i)
             {
-                for (int i = 0; i < nodesCount; i++)
+                CVector2D previousNormal(0.0f, 1.0f);
+                CVector2D nextNormal(0.0f, 1.0f);
+
+                if(i > 0)
                 {
-                    dir = CVector2D::Diff(nodePoints[i + 1], nodePoints[i]);
-                    angle = atan2(dir.y, dir.x);
-
-                    sincosf(angle - 1.5707963f, &shift[0].y, &shift[0].x); shift[0] *= lineWidth;
-                    sincosf(angle + 1.5707963f, &shift[1].y, &shift[1].x); shift[1] *= lineWidth;
-
-                    Setup2DVertex(lineVerts[vertIndex], nodePoints[i].x + shift[0].x, nodePoints[i].y + shift[0].y, color);
-                    Setup2DVertex(lineVerts[++vertIndex], nodePoints[i + 1].x + shift[0].x, nodePoints[i + 1].y + shift[0].y, color);
-                    Setup2DVertex(lineVerts[++vertIndex], nodePoints[i].x + shift[1].x, nodePoints[i].y + shift[1].y, color);
-                    Setup2DVertex(lineVerts[++vertIndex], nodePoints[i + 1].x + shift[1].x, nodePoints[i + 1].y + shift[1].y, color);
-                    ++vertIndex;
+                    CVector2D direction = CVector2D::Diff(nodePoints[i], nodePoints[i - 1]);
+                    float length = sqrtf(direction.x * direction.x + direction.y * direction.y);
+                    if(length > 0.0001f)
+                        previousNormal = CVector2D(-direction.y / length, direction.x / length);
                 }
+
+                if(i + 1 < pointCount)
+                {
+                    CVector2D direction = CVector2D::Diff(nodePoints[i + 1], nodePoints[i]);
+                    float length = sqrtf(direction.x * direction.x + direction.y * direction.y);
+                    if(length > 0.0001f)
+                        nextNormal = CVector2D(-direction.y / length, direction.x / length);
+                }
+                else
+                {
+                    nextNormal = previousNormal;
+                }
+
+                CVector2D miter;
+                if(i == 0)
+                {
+                    miter = nextNormal;
+                }
+                else if(i == pointCount - 1)
+                {
+                    miter = previousNormal;
+                }
+                else
+                {
+                    miter = CVector2D(previousNormal.x + nextNormal.x,
+                                       previousNormal.y + nextNormal.y);
+                    float miterLength = sqrtf(miter.x * miter.x + miter.y * miter.y);
+                    if(miterLength > 0.0001f)
+                    {
+                        miter.x /= miterLength;
+                        miter.y /= miterLength;
+                    }
+                    else
+                    {
+                        miter = nextNormal;
+                    }
+                }
+
+                float denominator = miter.x * nextNormal.x + miter.y * nextNormal.y;
+                if(denominator < 0.35f) denominator = 0.35f;
+
+                float miterWidth = halfWidth / denominator;
+                const float maxMiterWidth = halfWidth * 2.5f;
+                if(miterWidth > maxMiterWidth) miterWidth = maxMiterWidth;
+
+                const float offsetX = miter.x * miterWidth;
+                const float offsetY = miter.y * miterWidth;
+                const int vertex = i * 2;
+
+                Setup2DVertex(lineVerts[vertex],
+                              nodePoints[i].x + offsetX,
+                              nodePoints[i].y + offsetY, color);
+                Setup2DVertex(lineVerts[vertex + 1],
+                              nodePoints[i].x - offsetX,
+                              nodePoints[i].y - offsetY, color);
             }
-            RwIm2DRenderPrimitive(rwPRIMTYPETRISTRIP, lineVerts, 4 * nodesCount);
+
+            RwIm2DRenderPrimitive(rwPRIMTYPETRISTRIP, lineVerts, pointCount * 2);
             if (bScissors) SetScissorRect(emptyRect); // Scissors
         }
     }
@@ -498,14 +536,25 @@ DECL_HOOKv(PostRadarDraw, bool b)
             TargetBlip = gMobileMenu->m_TargetBlipHandle;
         }
 
-        CVector& bpos = pRadarTrace[gMobileMenu->m_TargetBlipHandle.m_nId].m_vecWorldPosition;
-        if(bpos.z == 0)
+        // A tapped map blip is already represented by the game's target handle.
+        // Route directly to that trace; do not create a second waypoint marker.
+        const unsigned int selectedBlipId = gMobileMenu->m_TargetBlipHandle.m_nId;
+        if(selectedBlipId < 250)
         {
-            RequestCollision(&bpos, -1);
-            LoadAllRequestedModels(false);
-            bpos.z = FindGroundZForCoord(bpos.x, bpos.y) + 5.0f;
+            CVector& bpos = pRadarTrace[selectedBlipId].m_vecWorldPosition;
+            if(bpos.z == 0)
+            {
+                RequestCollision(&bpos, -1);
+                LoadAllRequestedModels(false);
+                bpos.z = FindGroundZForCoord(bpos.x, bpos.y) + 5.0f;
+            }
+            DoPathDraw(bpos, gpsLineColor, true, &gpsDistance);
         }
-        DoPathDraw(bpos, gpsLineColor, true, &gpsDistance);
+        else
+        {
+            gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
+            TargetBlip.m_nHandleIndex = 0;
+        }
     }
     else
     {
