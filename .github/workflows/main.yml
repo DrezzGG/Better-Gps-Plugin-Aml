@@ -5,49 +5,64 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
-    - name: Checkout repository...
-      uses: actions/checkout@v3
-      with:
-        submodules: recursive
-        
-    - name: Setup SSH keys...
-      uses: webfactory/ssh-agent@v0.8.0
-      with:
-        ssh-private-key: |
-          ${{ secrets.SSH }}
+      - name: Setup SSH access for private GTA:SA structures
+        uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.SSH }}
 
-    - name: Download AndroidModLoader`s mod template...
-      uses: wei/wget@v1
-      with:
-        args: -O ./AML_src.zip https://github.com/RusJJ/AndroidModLoader/archive/refs/heads/main.zip
+      - name: Download AML mod template
+        run: |
+          curl --fail --location --retry 3 --retry-delay 2 \
+            --output AML_src.zip \
+            https://github.com/RusJJ/AndroidModLoader/archive/refs/heads/main.zip
+          unzip -q AML_src.zip
+          test -d ./AndroidModLoader-main/mod
+          mv ./AndroidModLoader-main/mod ./mod
 
-    - name: Install AndroidModLoader`s mod template...
-      run: |
-        unzip ./AML_src.zip
-        mv ./AndroidModLoader-main/mod ./mod
-          
-    - name: Get GTA:SA structures file (private)...
-      run: |
-        git clone ssh://git@github.com/RusJJ/GTASAAndroid_Structs.git ./structs
-        mv ./structs/* ./
+      - name: Get GTA:SA structures
+        run: |
+          git clone --depth 1 ssh://git@github.com/RusJJ/GTASAAndroid_Structs.git ./structs
+          cp -a ./structs/. ./
+          rm -rf ./structs
 
-    - name: Install Android NDK (r25c)...
-      uses: nttld/setup-ndk@v1.2.0
-      with:
-        ndk-version: r25c
-        local-cache: true
+      - name: Install Android NDK r25c
+        uses: nttld/setup-ndk@v1.6.0
+        with:
+          ndk-version: r25c
+          local-cache: true
 
-    - name: Build the code...
-      run: ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_DEBUG=0 -j12
+      - name: Build ARMv7 and ARM64 plugins
+        run: |
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_DEBUG=0 -j$(nproc)
 
-    - name: Upload the mod!
-      uses: actions/upload-artifact@v3
-      with:
-        name: compiled-mod.zip
-        path: ./libs
+      - name: Verify both ABI outputs
+        run: |
+          test -s ./libs/armeabi-v7a/libGPS.so
+          test -s ./libs/arm64-v8a/libGPS64.so
+          echo "ARMv7:"
+          file ./libs/armeabi-v7a/libGPS.so
+          echo "ARM64:"
+          file ./libs/arm64-v8a/libGPS64.so
+
+      - name: Upload compiled plugins
+        uses: actions/upload-artifact@v6
+        with:
+          name: better-gps-${{ github.sha }}
+          path: ./libs/
+          if-no-files-found: error
+          compression-level: 9
+          retention-days: 14
