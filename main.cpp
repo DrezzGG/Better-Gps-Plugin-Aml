@@ -539,8 +539,9 @@ void DoPathDraw(CVector to, RwUInt32 color, bool isTargetBlip = false, float* di
 // the full-screen map route.
 static bool FindMapPOIAt(CVector2D touch, unsigned int& outHandle)
 {
-    if(!pRadarTrace || !TransformRealWorldPointToRadarSpace ||
-       !TransformRadarPointToScreenSpace || !LimitRadarPoint)
+    if(!RsGlobal || !pRadarTrace || !TransformRealWorldPointToRadarSpace ||
+       !TransformRadarPointToScreenSpace || !LimitRadarPoint ||
+       RsGlobal->maximumHeight <= 0)
         return false;
 
     const float mapScale = flMenuMapScaling > 0.0f ?
@@ -589,7 +590,7 @@ DECL_HOOKv(MobileMenuUpdate, MobileMenu* self)
 {
     MobileMenuUpdate(self);
 
-    if(!self || !IsGamePaused())
+    if(!self || !RsGlobal || RsGlobal->maximumHeight <= 0 || !IsGamePaused())
     {
         for(int i = 0; i < 4; ++i)
             g_MapTouchTracking[i] = false;
@@ -668,7 +669,7 @@ DECL_HOOKv(MobileMenuUpdate, MobileMenu* self)
                 if(oldTrace.m_nBlipSprite == RADAR_SPRITE_NONE &&
                    oldTrace.m_nColour == BLIP_COLOUR_DESTINATION)
                 {
-                    ClearRadarBlip(oldHandle);
+                    if(ClearRadarBlip) ClearRadarBlip(oldHandle);
                 }
             }
 
@@ -702,7 +703,7 @@ DECL_HOOKv(PostRadarDraw, bool b)
                 tRadarTrace& pendingTrace = pRadarTrace[pendingIndex];
                 if(pendingTrace.m_nBlipSprite == RADAR_SPRITE_NONE &&
                    pendingTrace.m_nColour == BLIP_COLOUR_DESTINATION)
-                    ClearRadarBlip(pendingHandle);
+                    if(ClearRadarBlip) ClearRadarBlip(pendingHandle);
             }
             gMobileMenu->m_TargetBlipHandle.m_nHandleIndex = 0;
         }
